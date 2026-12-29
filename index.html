@@ -98,6 +98,7 @@ tbody tr:nth-child(even) td,.grid tbody tr:nth-child(even) td:first-child{backgr
       <button class="btn ghost" id="reloadBtn" type="button">Recharger le fichier</button>
       <button class="btn ghost" id="pickBtn" type="button">Changer de fichier</button>
       <button class="btn ghost" id="linkBtn" type="button">Lien pour un autre appareil</button>
+      <button class="btn ghost" id="reportBtn" type="button" hidden>Reporter les soldes</button>
       <button class="btn ghost" id="shareBtn" type="button" hidden>Partager pour modification directe</button>
       <button class="btn ghost" id="logoutBtn" type="button">Se déconnecter</button>
     </div>
@@ -113,6 +114,12 @@ tbody tr:nth-child(even) td,.grid tbody tr:nth-child(even) td:first-child{backgr
     <div id="vLists" hidden style="display:grid;gap:8px;width:100%">
       <p style="margin:0">Mettre à jour les listes déroulantes de ce fichier (formulaires Excel compris) ? Ajout de <b>PEL</b> et <b>Compte Neriyah</b>, « Projet Voyage » devient « Voyage », « Ass-mat » devient « Ass-mat /Garde »<span id="lsAnn"></span>. Les dépenses déjà saisies sont reclassées. Le fichier est enregistré aussitôt.</p>
       <div><button class="btn" id="listsGo" type="button">Mettre à jour les listes</button></div>
+    </div>
+    <div id="vReport" hidden style="display:grid;gap:10px;width:100%">
+      <p style="margin:0" id="rpTitle"></p>
+      <div class="scroll"><table><thead><tr><th>Épargne</th><th class="num" id="rpHead"></th></tr></thead><tbody id="rpRows"></tbody></table></div>
+      <p class="file" style="margin:0" id="rpNote"></p>
+      <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn" id="rpGo" type="button"></button><button class="btn ghost" id="rpCancel" type="button">Annuler</button></div>
     </div>
     <div id="vCreate" hidden style="display:grid;gap:10px;width:100%">
       <p style="margin:0" id="crTitle"></p>
@@ -308,7 +315,9 @@ async function loadBook(buf){
   const combo=X.combo?{C14:readCell(X.combo,"C14",sst),C11:readCell(X.combo,"C11",sst)}:null;const dashG15=readCell(X.dash,"G15",sst),dashA16=readCell(X.dash,"A16",sst);
   let dashTbl=null;try{const dr=await txt(P.dash.replace(/([^/]+)$/,"_rels/$1.rels"));for(const m of dr.matchAll(/<Relationship [^>]*>/g)){if(/\/table"/.test(m[0])){const p=resolve(P.dash,m[0].match(/Target="([^"]+)"/)[1]);if((await txt(p)).includes('name="Tableau11"'))dashTbl=p}}}catch{}
   P.dashTbl=dashTbl;X.dashTbl=dashTbl?await txt(dashTbl):null;
-  return {entries,P,tblPath,X,rev,bud,deps,labels,combo,comboList,dashG15,dashA16,extra:{}};
+  const savRaw={};for(const r of [14,15,16,17,18,19,20,21,22,23]){const g=readCell(X.dash,"G"+r,sst);if(g==null)continue;const h=readCell(X.dash,"H"+r,sst);savRaw[r]={label:String(g).trim(),rep:typeof h==="number"?h:0,f:(()=>{const m=X.dash.match(cellRe("I"+r));if(!m)return null;const f=m[0].match(/<f[^>]*>([\s\S]*?)<\/f>/);return f?ent(f[1]):null})()}}
+  const repTitle=readCell(X.dash,"H13",sst);
+  return {entries,P,tblPath,X,rev,bud,deps,labels,combo,comboList,dashG15,dashA16,savRaw,repTitle,extra:{}};
 }
 
 async function buildBook(B,rev,bud,deps){
@@ -507,7 +516,42 @@ async function updateLists(B){
   const ve=B.entries.find(e=>e.name==="xl/vbaProject.bin");
   if(ve){const nb=patchVba(await entryBytes(ve));if(nb)B.extra["xl/vbaProject.bin"]=nb}
 }
-window.__budget={unzip,loadBook,buildBook,migrateBook,needsMigration,updateLists,needsLists,patchVba,cfbRead,cfbWrite,ovbaDec,ovbaComp};
+/* ================= Report des soldes d'épargne (colonne H du Dashboard) ================= */
+function readFormula(xml,ref){const m=xml.match(cellRe(ref));if(!m)return null;const f=m[0].match(/<f[^>]*>([\s\S]*?)<\/f>/);return f?ent(f[1]):null}
+const SAV_ROWS=[14,15,16,17,18,19,20,21,22,23];
+function savLines(B){const out=[];
+  for(const r of SAV_ROWS){const l=B.savRaw&&B.savRaw[r];if(!l||!l.label||!l.f)continue;
+    const bm=l.f.match(/'Budget Dépenses'!C(\d+):N\d+/);
+    out.push({row:r,label:l.label,rep:l.rep||0,brow:bm?+bm[1]:null,cat:/="Épargne"/.test(l.f)?"Épargne":l.label})}
+  return out}
+const catsFor=c=>c==="Voyage"||c==="Projet Voyage"?["Voyage","Projet Voyage"]:c==="Épargne"?["Épargne","Epargne"]:[c];
+const sameSav=(a,b)=>a===b||(catsFor(a).includes(b));
+/* même calcul que la colonne I : report + budget des mois « Validé » − dépenses de la catégorie */
+function balance(line,rev,bud,deps){let s=line.rep||0;
+  if(line.brow){const k=line.brow-3;for(let i=0;i<12;i++)if(rev.statut[i]==="Validé")s+=(bud["r"+k]&&bud["r"+k][i])||0}
+  const cs=catsFor(line.cat);for(const d of deps)if(cs.includes(d.categorie))s-=(+d.prix||0);return Math.round(s*100)/100}
+function styleOf(xml,ref){const m=xml.match(cellRe(ref));return m?(m[0].slice(0,m[0].indexOf(">")).match(/\ss="(\d+)"/)||[])[1]:null}
+function swapCell(xml,ref,cell){const m=xml.match(cellRe(ref));return xml.slice(0,m.index)+cell+xml.slice(m.index+m[0].length)}
+function setStyled(xml,ref,val,st){xml=ensureCell(xml,ref,st);xml=setCell(xml,ref,val);
+  if(st){const m=xml.match(cellRe(ref));xml=swapCell(xml,ref,m[0].replace(/\ss="\d+"/,"").replace(`<c r="${ref}"`,`<c r="${ref}" s="${st}"`))}return xml}
+const needsPelLine=B=>B.labels.includes("PEL")&&!savLines(B).some(l=>l.label==="PEL");
+function applyReport(B,items,prevYear){
+  let x=B.X.dash;const numSt=styleOf(x,"I16")||styleOf(x,"I14"),labSt=styleOf(x,"G20")||styleOf(x,"G14");
+  x=setStyled(x,"H13","Report "+prevYear,labSt);
+  let last=Math.max(...savLines(B).map(l=>l.row));
+  for(const it of items){let r=it.row;
+    if(!r){r=++last;x=setStyled(x,"G"+r,it.label,labSt);
+      const f=`SUMIF('Budget Dépenses'!$C$32:$N$32,"Validé",'Budget Dépenses'!C${it.brow}:N${it.brow})- SUM(IFERROR(_xlfn._xlws.FILTER(Transaction!$F:$F,Transaction!$E:$E=$G${r}),0))`;
+      const tpl=x.match(cellRe("I"+(r-1)))[0];
+      const cell=tpl.replace(`r="I${r-1}"`,`r="I${r}"`).replace(`ref="I${r-1}"`,`ref="I${r}"`).replace(/(<f[^>]*>)[\s\S]*?(<\/f>)/,(m,o,e)=>o+xesc(f)+e);
+      x=ensureCell(x,"I"+r,null);x=swapCell(x,"I"+r,cell);B.savRaw[r]={label:it.label,rep:0,f}}
+    x=setStyled(x,"H"+r,it.amount,numSt);
+    const c=x.match(cellRe("I"+r))[0];let nf=null;
+    x=swapCell(x,"I"+r,c.replace(/(<f[^>]*>)([\s\S]*?)(<\/f>)/,(m,o,f,e)=>{nf=/^H\d+\+/.test(f)?f:`H${r}+`+f;return o+nf+e}));
+    B.savRaw[r].rep=it.amount;if(nf)B.savRaw[r].f=ent(nf)}
+  B.X.dash=x;B.repTitle="Report "+prevYear;dropCalc=true;
+}
+window.__budget={savLines,balance,applyReport,needsPelLine,unzip,loadBook,buildBook,migrateBook,needsMigration,updateLists,needsLists,patchVba,cfbRead,cfbWrite,ovbaDec,ovbaComp};
 if(typeof document==="undefined"){}else{
 
 /* ================= Interface ================= */
@@ -664,7 +708,7 @@ async function openItem(id,keepDraft=true){
       if(dr.eTag===meta.eTag)applyDraft(dr,"Vos saisies non enregistrées ont été restaurées.");
       else{show("vActions","vDraft");$("drApply").onclick=()=>{applyDraft(dr,"Saisies reprises : l'enregistrement remplacera les modifications faites ailleurs.");show("vActions")};$("drDrop").onclick=()=>{ls.del("bud.draft");show("vActions")}}
     }
-    setCats((book.comboList||[]).filter(Boolean).length?book.comboList.filter(Boolean):CATS_DEP);resetForm();renderAll();renderInbox();$("vMigr").hidden=!(YEAR>=2027&&!ls.get("bud.shared")&&needsMigration(book));$("vLists").hidden=!(!ls.get("bud.shared")&&needsLists(book));$("lsAnn").textContent=book.labels.includes("PEL")?", « Nourriture Annaelle » est retirée (ses dépenses passent en « Nourriture et Hygiene ») et sa ligne disparaît du Dashboard":"";
+    setCats((book.comboList||[]).filter(Boolean).length?book.comboList.filter(Boolean):CATS_DEP);resetForm();renderAll();renderInbox();$("vMigr").hidden=!(YEAR>=2027&&!ls.get("bud.shared")&&needsMigration(book));$("vLists").hidden=!(!ls.get("bud.shared")&&needsLists(book));$("reportBtn").hidden=!(YEAR>2026&&!ls.get("bud.shared"));$("reportBtn").textContent=book.repTitle?`Modifier le report ${YEAR-1}`:`Reporter les soldes ${YEAR-1}`;$("vReport").hidden=true;$("lsAnn").textContent=book.labels.includes("PEL")?", « Nourriture Annaelle » est retirée (ses dépenses passent en « Nourriture et Hygiene ») et sa ligne disparaît du Dashboard":"";
   }catch(e){if(!e.quiet){book=null;info("Impossible d'ouvrir le fichier : "+e.message)}}
 }
 function applyDraft(dr,msg){rev=dr.rev;bud=dr.bud;deps=dr.deps;seq=Math.max(seq,dr.seq||0);markDirty();setStatus(msg);renderAll()}
@@ -686,6 +730,36 @@ async function upload(force){
   btn.disabled=false;
 }
 $("saveBtn").addEventListener("click",()=>upload(false));
+/* --- report des soldes de l'année précédente --- */
+async function loadYearBook(y){
+  let id=null;try{const xl=await folderFiles();const f=xl&&fileFor(xl,y);if(f)id=f.id}catch(e){if(e.quiet)throw e}
+  id=id||ls.get("bud.item."+y);if(!id)throw new Error(`fichier ${y} introuvable`);
+  const r=await graph(ip(id));if(!r.ok)throw new Error(`fichier ${y} illisible (erreur ${r.status})`);
+  const m=await r.json();return loadBook(await (await fetch(m["@microsoft.graph.downloadUrl"])).arrayBuffer());
+}
+let rpItems=[];
+$("reportBtn").addEventListener("click",async()=>{
+  if(!book)return;const prevY=YEAR-1,btn=$("reportBtn");btn.disabled=true;info(`Calcul des soldes ${prevY}…`);
+  try{const P=await loadYearBook(prevY);
+    const pl=savLines(P).map(l=>({...l,bal:balance(l,P.rev,P.bud,P.deps)}));
+    const cur=savLines(book);rpItems=cur.map(l=>{const m=pl.find(p=>sameSav(p.label,l.label)||(p.cat==="Épargne"&&l.cat==="Épargne"));return {row:l.row,label:l.label,amount:book.repTitle?l.rep:(m?m.bal:0),calc:m?m.bal:0}});
+    if(needsPelLine(book)){const m=pl.find(p=>p.label==="PEL");rpItems.push({row:null,label:"PEL",brow:3+book.labels.indexOf("PEL"),amount:m?m.bal:0,calc:m?m.bal:0})}
+    const nv=P.rev.statut.map((s,i)=>s==="Validé"?null:MOIS[i].toLowerCase()).filter(Boolean);
+    $("rpTitle").innerHTML=`<b>Soldes d'épargne fin ${prevY}</b>, calculés comme dans le Dashboard ${prevY} (budget des mois validés moins les dépenses de chaque catégorie). Vous pouvez corriger chaque montant avant de l'écrire dans le budget ${YEAR}.`;
+    $("rpHead").textContent=`Report ${prevY}`;
+    $("rpRows").innerHTML=rpItems.map((it,i)=>`<tr><td>${esc(it.label)}</td><td class="num"><input data-rp="${i}" inputmode="decimal" value="${esc(String(it.amount).replace(".",","))}" style="width:9em;text-align:right" aria-label="${esc(it.label)}"></td></tr>`).join("");
+    $("rpNote").textContent=(nv.length?`Attention : en ${prevY}, ${nv.join(", ")} ${nv.length>1?"ne sont pas":"n'est pas"} en « Validé », donc ${nv.length>1?"leur":"son"} budget n'est pas compté. Validez ${nv.length>1?"ces mois":"ce mois"} dans ${prevY} et vérifiez que toutes les dépenses sont saisies avant de reporter. `:"")+`Les soldes s'ajoutent dans une colonne « Report ${prevY} » du Dashboard ${YEAR} ; vous pourrez refaire le report plus tard pour le mettre à jour.`;
+    $("rpGo").textContent=`Écrire dans le budget ${YEAR}`;$("vReport").hidden=false;info("");$("vReport").scrollIntoView({behavior:"smooth",block:"nearest"});
+  }catch(e){if(!e.quiet)info("Report impossible : "+e.message)}
+  btn.disabled=false;
+});
+$("rpCancel").addEventListener("click",()=>{$("vReport").hidden=true});
+$("rpGo").addEventListener("click",async()=>{
+  if(!book)return;const items=rpItems.map((it,i)=>({...it,amount:num(document.querySelector(`[data-rp="${i}"]`).value)??0}));
+  try{applyReport(book,items,YEAR-1);$("vReport").hidden=true;markDirty();renderAll();await upload(false);if(!dirty){resetHist();$("reportBtn").textContent=`Modifier le report ${YEAR-1}`;setStatus(`Soldes ${YEAR-1} reportés dans le budget ${YEAR}.`)}}
+  catch(e){info("Report impossible : "+e.message)}
+});
+
 $("listsGo").addEventListener("click",async()=>{if(!book)return;const b=$("listsGo");b.disabled=true;
   try{const drop=book.labels.includes("PEL");await updateLists(book);let n=0;const rn=v=>RENAME[v]||(drop&&v==="Nourriture Annaelle"?"Nourriture et Hygiene":v);deps=deps.map(d=>{const c=rn(d.categorie),t=d.sous==="Projet Voyage"?"Voyage":d.sous;if(c!==d.categorie||t!==d.sous){n++;return {...d,categorie:c,sous:t}}return d});setCats(book.comboList.filter(Boolean));markDirty();renderAll();$("vLists").hidden=true;await upload(false);if(n&&!dirty)setStatus(`Listes mises à jour, ${n} dépense${n>1?"s":""} reclassée${n>1?"s":""}.`)}catch(e){info("Mise à jour impossible : "+e.message)}b.disabled=false});
 $("migrGo").addEventListener("click",async()=>{if(!book)return;migrateBook(book,bud);$("vMigr").hidden=true;markDirty();renderAll();await upload(false);if(!dirty)resetHist()});
@@ -787,7 +861,7 @@ async function start(){
   openYear();
 }
 async function openYear(){
-  book=null;item=null;$("vMigr").hidden=true;$("vLists").hidden=true;$("app").hidden=true;$("months").hidden=true;$("sav").hidden=true;$("savebar").hidden=true;$("vInbox").hidden=true;$("vShare").hidden=true;
+  book=null;item=null;$("vMigr").hidden=true;$("vReport").hidden=true;$("vLists").hidden=true;$("app").hidden=true;$("months").hidden=true;$("sav").hidden=true;$("savebar").hidden=true;$("vInbox").hidden=true;$("vShare").hidden=true;
   const id=ls.get(IK());
   if(ls.get("bud.shared")){if(id)openItem(id);else{show("vActions");info(`Le budget ${YEAR} n'a pas encore été partagé avec vous.`)}return}
   if(await fromFolder())return;if(id)openItem(id);else{show("vPick","vActions");search($("q").value)}
@@ -812,7 +886,8 @@ function renderSummary(){
   /* cumul du budget des mois « Validé », moins les dépenses saisies dans la catégorie correspondante (même calcul que l'épargne réelle du Dashboard) */
   const spent=cats=>deps.filter(x=>cats.includes(x.categorie)).reduce((s,x)=>s+(+x.prix||0),0);
   for(const [box,el,row,cats] of [["kVoyBox","kVoy","voyage",["Projet Voyage","Voyage"]],["kPelBox","kPel","pel",["PEL"]],["kEpaBox","kEpa","epargne",["Épargne","Epargne"]]]){
-    const c=cum(rowOf(row)),v=c===null?null:c-spent(cats);$(box).hidden=v===null;if(v!==null){$(el).textContent=eur(v);$(el).className=v<0?"neg":""}}
+    const sl=book?savLines(book):[],line=sl.find(l=>row==="epargne"?l.cat==="Épargne":row==="voyage"?catsFor("Voyage").includes(l.label):l.label.toLowerCase()===row);
+    const c=cum(rowOf(row)),v=c===null?null:c-spent(cats)+(line?line.rep:0);$(box).hidden=v===null;if(v!==null){$(el).textContent=eur(v);$(el).className=v<0?"neg":""}}
   $("kRev").textContent=eur(r);$("kBud").textContent=eur(b);$("kDep").textContent=eur(d);$("kRest").textContent=eur(r-b);$("kRest").className=r-b<0?"neg":"";
   const by={};md.forEach(x=>by[x.categorie]=(by[x.categorie]||0)+(+x.prix||0));
   const rows=Object.entries(by).sort((a,b)=>b[1]-a[1]),max=Math.max(1,...rows.map(r=>r[1]));
