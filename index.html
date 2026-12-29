@@ -26,7 +26,7 @@ h2{font:600 24px/1.15 Georgia,"Times New Roman",serif;margin:0 0 12px}
 .months button{flex:none;min-height:44px;padding:0 14px;border:1px solid var(--rule);background:transparent;color:var(--ink);font:500 15px inherit;font-family:inherit;cursor:pointer}
 .months button[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
 .panel{background:var(--pan);padding:clamp(18px,3vw,32px) max(5vw,16px)}
-.kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));border-top:2px solid var(--ink)}
+.kpis{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));border-top:2px solid var(--ink)}.kpis .kpi b{font-size:clamp(19px,2.3vw,28px)}
 .sav{display:flex;flex-wrap:wrap;margin-top:18px;border-top:2px solid var(--ink);max-width:720px}.sav .kpi{flex:1 1 0;border:0!important;padding:12px 16px 12px 0!important}.sav .kpi:not([hidden])~.kpi:not([hidden]){padding-left:16px!important;border-left:1px solid var(--rule)!important}.sav .kpi b{font-size:clamp(19px,2.6vw,28px)}
 .kpi{padding:12px 16px 12px 0;border-right:1px solid var(--rule)}.kpi:last-child{border:0}.kpi+.kpi{padding-left:16px}
 .kpi span{display:block;font-size:13px;color:var(--mut)}
@@ -179,6 +179,8 @@ tbody tr:nth-child(even) td,.grid tbody tr:nth-child(even) td:first-child{backgr
     <div class="kpi"><span>Total dépenses prévues</span><b id="kBud"></b></div>
     <div class="kpi"><span>Dépenses saisies</span><b id="kDep"></b></div>
     <div class="kpi"><span>Liquidité restante</span><b id="kRest"></b></div>
+    <div class="kpi"><span>Vir. Eben</span><b id="kVirE"></b></div>
+    <div class="kpi"><span>Vir. Jenny</span><b id="kVirJ"></b></div>
   </div>
   <div class="bars" id="bars"></div>
 </div></section>
@@ -317,7 +319,11 @@ async function loadBook(buf){
   P.dashTbl=dashTbl;X.dashTbl=dashTbl?await txt(dashTbl):null;
   const savRaw={};for(const r of [14,15,16,17,18,19,20,21,22,23]){const g=readCell(X.dash,"G"+r,sst);if(g==null)continue;const h=readCell(X.dash,"H"+r,sst);savRaw[r]={label:String(g).trim(),rep:typeof h==="number"?h:0,f:(()=>{const m=X.dash.match(cellRe("I"+r));if(!m)return null;const f=m[0].match(/<f[^>]*>([\s\S]*?)<\/f>/);return f?ent(f[1]):null})()}}
   const repTitle=readCell(X.dash,"H13",sst);
-  return {entries,P,tblPath,X,rev,bud,deps,labels,combo,comboList,dashG15,dashA16,savRaw,repTitle,extra:{}};
+  /* virements Eben / Jenny (lignes 35 et 38) : lignes de budget payées directement par chacun, lues dans la formule */
+  const virOf=(ref,def,plus)=>{const m=X.budg.match(cellRe(ref));const f=m&&m[0].match(/<f[^>]*>([\s\S]*?)<\/f>/);const t=f?ent(f[1]):"";
+    const sm=t.match(/SUM\(([^)]*)\)/);const rows=sm?[...sm[1].matchAll(/[A-Z]+(\d+)/g)].map(x=>+x[1]):def;return {rows,plus:f?/\+\s*Dashboard!\$?B\$?7\s*$/.test(t):plus}};
+  const vir={e:virOf("C35",[27,15,4,19,23,17,26,20],true),j:virOf("C38",[12,16,13,18,21],false)};
+  return {entries,P,tblPath,X,rev,bud,deps,labels,combo,comboList,dashG15,dashA16,savRaw,repTitle,vir,extra:{}};
 }
 
 async function buildBook(B,rev,bud,deps){
@@ -888,6 +894,12 @@ function renderSummary(){
   for(const [box,el,row,cats] of [["kVoyBox","kVoy","voyage",["Projet Voyage","Voyage"]],["kPelBox","kPel","pel",["PEL"]],["kEpaBox","kEpa","epargne",["Épargne","Epargne"]]]){
     const sl=book?savLines(book):[],line=sl.find(l=>row==="epargne"?l.cat==="Épargne":row==="voyage"?catsFor("Voyage").includes(l.label):l.label.toLowerCase()===row);
     const c=cum(rowOf(row)),v=c===null?null:c-spent(cats)+(line?line.rep:0);$(box).hidden=v===null;if(v!==null){$(el).textContent=eur(v);$(el).className=v<0?"neg":""}}
+  /* même calcul que les lignes 35 et 38 de « Budget Dépenses » : (sous-total − autres) × part de chacun − ce qu'il paie directement (+ autres pour Eben) */
+  {const e1=rev.e1[month]||0,e2=rev.e2[month]||0,a=rev.autres[month]||0,tot=e1+e2,sub=budSub(month),V=(book&&book.vir)||{e:{rows:[27,15,4,19,23,17,26,20],plus:true},j:{rows:[12,16,13,18,21],plus:false}};
+   const direct=rows=>rows.reduce((s,n)=>s+((bud["r"+(n-3)]&&bud["r"+(n-3)][month])||0),0);
+   const vir=(v,part)=>(sub-a)*part-direct(v.rows)+(v.plus?a:0);
+   const vE=vir(V.e,tot?e1/tot:0),vJ=vir(V.j,tot?e2/tot:0);
+   $("kVirE").textContent=eur(vE);$("kVirE").className=vE<0?"neg":"";$("kVirJ").textContent=eur(vJ);$("kVirJ").className=vJ<0?"neg":""}
   $("kRev").textContent=eur(r);$("kBud").textContent=eur(b);$("kDep").textContent=eur(d);$("kRest").textContent=eur(r-b);$("kRest").className=r-b<0?"neg":"";
   const by={};md.forEach(x=>by[x.categorie]=(by[x.categorie]||0)+(+x.prix||0));
   const rows=Object.entries(by).sort((a,b)=>b[1]-a[1]),max=Math.max(1,...rows.map(r=>r[1]));
